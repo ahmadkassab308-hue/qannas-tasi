@@ -6,7 +6,6 @@
 #property copyright   "KassabCo"
 #property version     "1.00"
 #property description "كسابكو للقنص - بوت قنص لحظي على حركة التيك"
-#property strict
 
 #include <Trade\Trade.mqh>
 
