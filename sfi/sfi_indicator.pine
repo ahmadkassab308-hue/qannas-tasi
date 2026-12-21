@@ -21,6 +21,8 @@ maxBars    = input.int(15,    "أقصى عمر للصفقة بالشموع")
 hardK      = input.float(1.8, "عتبة التصلب للخروج", step = 0.1)
 allowShort = input.bool(true, "إظهار إشارات البيع")
 showTouch  = input.bool(true, "إظهار نقاط اللمس")
+liveMode   = input.bool(true, "إشارة لحظية على الشمعة الحالية قبل إغلاقها")
+showLive   = input.bool(true, "بطاقة القراءة عند آخر شمعة")
 
 // ---------- الحمل والانفعال والصلابة ----------
 dC      = math.abs(close - close[1])
@@ -86,8 +88,9 @@ if dir != 0
         line.set_x2(lnStop, bar_index)
         line.set_x2(lnTp, bar_index)
 
-longSig  = dir == 0 and DR >= 1 and close > refR and strain >= yieldS and load >= minLoad
-shortSig = dir == 0 and allowShort and DS >= 1 and close < refS and strain >= yieldS and load >= minLoad
+barOK    = liveMode or barstate.isconfirmed
+longSig  = barOK and dir == 0 and DR >= 1 and close > refR and strain >= yieldS and load >= minLoad
+shortSig = barOK and dir == 0 and allowShort and DS >= 1 and close < refS and strain >= yieldS and load >= minLoad
 
 if longSig
     dir    := 1
@@ -107,6 +110,40 @@ if shortSig
     lnStop := line.new(bar_index, stopP, bar_index, stopP, color = color.red, style = line.style_dashed, width = 2)
     lnTp   := line.new(bar_index, tpP, bar_index, tpP, color = #1f4e8c, style = line.style_dashed, width = 2)
     label.new(bar_index, high, "بيع " + str.tostring(close, format.mintick) + "\nوقف " + str.tostring(stopP, format.mintick) + "\nهدف " + str.tostring(tpP, format.mintick) + "\nD=" + str.tostring(DS, "#.##"), style = label.style_label_down, color = color.red, textcolor = color.white, size = size.small)
+
+// ---------- بطاقة آخر شمعة ----------
+pct(x) => str.tostring(math.min(x, 9.99) * 100, "#") + "%"
+var label liveLbl = na
+if showLive and barstate.islast
+    label.delete(liveLbl)
+    tag = barstate.isconfirmed ? "" : "\n(قبل إغلاق الشمعة)"
+    txt = ""
+    col = color.new(#3a4654, 0)
+    if longSig
+        txt := "⬆ إشارة شراء الآن" + tag + "\nدخول " + str.tostring(close, format.mintick) + "\nوقف " + str.tostring(stopP, format.mintick) + "\nهدف " + str.tostring(tpP, format.mintick)
+        col := #1f4e8c
+    else if shortSig
+        txt := "⬇ إشارة بيع الآن" + tag + "\nدخول " + str.tostring(close, format.mintick) + "\nوقف " + str.tostring(stopP, format.mintick) + "\nهدف " + str.tostring(tpP, format.mintick)
+        col := color.red
+    else if exitLong or exitShort
+        txt := "✖ خروج الآن" + tag
+        col := color.gray
+    else if dir != 0
+        txt := (dir == 1 ? "احتفاظ بالشراء" : "احتفاظ بالبيع") + "\nوقف " + str.tostring(stopP, format.mintick) + "\nهدف " + str.tostring(tpP, format.mintick) + "\nعمر الصفقة " + str.tostring(bar_index - entryB) + " / " + str.tostring(maxBars)
+        col := dir == 1 ? color.new(#1f4e8c, 30) : color.new(color.red, 30)
+    else
+        near = DR >= 1 ? "\nالمقاومة مستنفدة: راقب الكسر فوق " + str.tostring(refR, format.mintick) : DS >= 1 ? "\nالدعم مستنفد: راقب الكسر تحت " + str.tostring(refS, format.mintick) : ""
+        txt := "انتظار\nكلال المقاومة " + pct(DR) + "\nكلال الدعم " + pct(DS) + "\nالانفعال " + str.tostring(strain, "#.##") + " / " + str.tostring(yieldS) + near
+        col := DR >= 1 or DS >= 1 ? color.new(color.orange, 0) : color.new(#3a4654, 0)
+    liveLbl := label.new(bar_index + 2, close, txt, style = label.style_label_left, color = col, textcolor = color.white, size = size.normal)
+
+// تنبيهات لحظية برسالة كاملة
+if longSig
+    alert("SFI شراء " + syminfo.ticker + " دخول " + str.tostring(close, format.mintick) + " وقف " + str.tostring(stopP, format.mintick) + " هدف " + str.tostring(tpP, format.mintick), liveMode ? alert.freq_once_per_bar : alert.freq_once_per_bar_close)
+if shortSig
+    alert("SFI بيع " + syminfo.ticker + " دخول " + str.tostring(close, format.mintick) + " وقف " + str.tostring(stopP, format.mintick) + " هدف " + str.tostring(tpP, format.mintick), liveMode ? alert.freq_once_per_bar : alert.freq_once_per_bar_close)
+if exitLong or exitShort
+    alert("SFI خروج " + syminfo.ticker + " عند " + str.tostring(close, format.mintick), liveMode ? alert.freq_once_per_bar : alert.freq_once_per_bar_close)
 
 // ---------- الرسم ----------
 dmgColor(d) => d >= 1 ? color.red : d >= 0.6 ? color.orange : color.new(color.gray, 30)

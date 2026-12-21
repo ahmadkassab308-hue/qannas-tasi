@@ -23,6 +23,8 @@ spiOut     = input.float(0.8, "SPI للخروج (تأخر)", step = 0.05)
 cpiOut     = input.float(0.7, "CPI للخروج (تجاوز التكلفة)", step = 0.05)
 allowShort = input.bool(true, "إظهار إشارات البيع")
 showPlan   = input.bool(true, "رسم خط الخطة")
+liveMode   = input.bool(true, "إشارة لحظية على الشمعة الحالية قبل إغلاقها")
+showLive   = input.bool(true, "بطاقة القراءة عند آخر شمعة")
 
 // ---------- خط الأساس ----------
 avgMove = ta.sma(math.abs(close - close[1]), n)
@@ -72,8 +74,9 @@ else if dir == -1
     else
         line.set_x2(lnStop, bar_index)
 
-longSig  = dir == 0 and not exitSig and tU >= minT and spiU >= spiIn and cpiU >= cpiIn and close > close[1]
-shortSig = dir == 0 and not exitSig and allowShort and tD >= minT and spiD >= spiIn and cpiD >= cpiIn and close < close[1]
+barOK    = liveMode or barstate.isconfirmed
+longSig  = barOK and dir == 0 and not exitSig and tU >= minT and spiU >= spiIn and cpiU >= cpiIn and close > close[1]
+shortSig = barOK and dir == 0 and not exitSig and allowShort and tD >= minT and spiD >= spiIn and cpiD >= cpiIn and close < close[1]
 
 if longSig
     dir    := 1
@@ -87,6 +90,40 @@ if shortSig
     stopP  := startD
     lnStop := line.new(bar_index, stopP, bar_index, stopP, color = color.red, style = line.style_dashed, width = 2)
     label.new(bar_index, high, "بيع " + str.tostring(close, format.mintick) + "\nوقف " + str.tostring(stopP, format.mintick) + "\nSPI " + str.tostring(spiD, "#.##") + "  CPI " + str.tostring(cpiD, "#.##"), style = label.style_label_down, color = color.red, textcolor = color.white, size = size.small)
+
+// ---------- بطاقة آخر شمعة ----------
+f2(x) => na(x) ? "-" : str.tostring(x, "#.##")
+var label liveLbl = na
+if showLive and barstate.islast
+    label.delete(liveLbl)
+    tag = barstate.isconfirmed ? "" : "\n(قبل إغلاق الشمعة)"
+    txt = ""
+    col = color.new(#3a4654, 0)
+    if longSig
+        txt := "⬆ إشارة شراء الآن" + tag + "\nدخول " + str.tostring(close, format.mintick) + "\nوقف " + str.tostring(stopP, format.mintick) + "\nSPI " + f2(spiU) + "  CPI " + f2(cpiU)
+        col := #1f4e8c
+    else if shortSig
+        txt := "⬇ إشارة بيع الآن" + tag + "\nدخول " + str.tostring(close, format.mintick) + "\nوقف " + str.tostring(stopP, format.mintick) + "\nSPI " + f2(spiD) + "  CPI " + f2(cpiD)
+        col := color.red
+    else if exitSig
+        txt := "✖ خروج الآن" + tag
+        col := color.gray
+    else if dir == 1
+        txt := "احتفاظ بالشراء\nوقف " + str.tostring(stopP, format.mintick) + "\nالربح " + str.tostring((close - entryP) / entryP * 100, "#.##") + "%\nSPI " + f2(spiU) + " (خروج تحت " + str.tostring(spiOut) + ")\nCPI " + f2(cpiU) + " (خروج تحت " + str.tostring(cpiOut) + ")"
+        col := color.new(#1f4e8c, 30)
+    else if dir == -1
+        txt := "احتفاظ بالبيع\nوقف " + str.tostring(stopP, format.mintick) + "\nالربح " + str.tostring((entryP - close) / entryP * 100, "#.##") + "%\nSPI " + f2(spiD) + " (خروج تحت " + str.tostring(spiOut) + ")\nCPI " + f2(cpiD) + " (خروج تحت " + str.tostring(cpiOut) + ")"
+        col := color.new(color.red, 30)
+    else
+        txt := "انتظار\nصاعد: SPI " + f2(spiU) + " / " + str.tostring(spiIn) + "  CPI " + f2(cpiU) + " / " + str.tostring(cpiIn) + "  عمر " + str.tostring(tU) + "\nهابط: SPI " + f2(spiD) + " / " + str.tostring(spiIn) + "  CPI " + f2(cpiD) + " / " + str.tostring(cpiIn) + "  عمر " + str.tostring(tD)
+    liveLbl := label.new(bar_index + 2, close, txt, style = label.style_label_left, color = col, textcolor = color.white, size = size.normal)
+
+if longSig
+    alert("EVT شراء " + syminfo.ticker + " دخول " + str.tostring(close, format.mintick) + " وقف " + str.tostring(stopP, format.mintick), liveMode ? alert.freq_once_per_bar : alert.freq_once_per_bar_close)
+if shortSig
+    alert("EVT بيع " + syminfo.ticker + " دخول " + str.tostring(close, format.mintick) + " وقف " + str.tostring(stopP, format.mintick), liveMode ? alert.freq_once_per_bar : alert.freq_once_per_bar_close)
+if exitSig
+    alert("EVT خروج " + syminfo.ticker + " عند " + str.tostring(close, format.mintick), liveMode ? alert.freq_once_per_bar : alert.freq_once_per_bar_close)
 
 // ---------- خط الخطة ----------
 var line planU = na
