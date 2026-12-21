@@ -1,0 +1,132 @@
+//@version=5
+// ============================================================
+//  EVT  —  مؤشر القيمة المكتسبة للاتجاه
+//  الفكرة: كل اتجاه هو "مشروع" له نقطة بداية وخطة زمنية وميزانية.
+//  الخطة: أن يتقدم السعر بمعدل مخطط = كفاءة مخططة × الحركة المعتادة لكل شمعة.
+//  الميزانية: حجم التداول المعتاد لكل شمعة.
+//  SPI = القيمة المكتسبة ÷ القيمة المخططة   (هل الاتجاه متقدم عن جدوله؟)
+//  CPI = القيمة المكتسبة ÷ التكلفة الفعلية   (هل يتقدم بحجم أقل من الميزانية؟)
+//  الدخول: مشروع متقدم عن الجدول وموفّر في التكلفة.
+//  الخروج: تأخر عن الجدول، أو تجاوز للتكلفة (حجم كبير بلا تقدم)،
+//  أو كسر نقطة بداية المشروع (فشل المشروع).
+// ============================================================
+indicator("EVT مؤشر القيمة المكتسبة للاتجاه", shorttitle = "EVT", overlay = true, max_lines_count = 300, max_labels_count = 300)
+
+// ---------- المدخلات ----------
+n          = input.int(20,    "نافذة الحركة والحجم المعتاد", minval = 5)
+L          = input.int(20,    "أقصى عمر للمشروع (نافذة نقطة البداية)", minval = 5)
+eff        = input.float(0.5, "الكفاءة المخططة للاتجاه", step = 0.05, minval = 0.1, maxval = 1)
+minT       = input.int(5,     "أدنى عمر للمشروع قبل الدخول", minval = 2)
+spiIn      = input.float(1.0, "SPI للدخول", step = 0.05)
+cpiIn      = input.float(1.1, "CPI للدخول", step = 0.05)
+spiOut     = input.float(0.8, "SPI للخروج (تأخر)", step = 0.05)
+cpiOut     = input.float(0.7, "CPI للخروج (تجاوز التكلفة)", step = 0.05)
+allowShort = input.bool(true, "إظهار إشارات البيع")
+showPlan   = input.bool(true, "رسم خط الخطة")
+
+// ---------- خط الأساس ----------
+avgMove = ta.sma(math.abs(close - close[1]), n)
+avgVol  = ta.sma(volume, n)
+rate    = eff * avgMove
+cumVol  = ta.cum(volume)
+
+// المشروع الصاعد يبدأ من أدنى قاع خلال النافذة
+tU     = -ta.lowestbars(low, L)
+startU = low[tU]
+evU    = close - startU
+pvU    = tU * rate
+acU    = tU > 0 ? (cumVol - cumVol[tU]) / avgVol : na
+spiU   = tU > 0 and pvU > 0 ? evU / pvU : na
+cpiU   = tU > 0 and acU > 0 and rate > 0 ? (evU / rate) / acU : na
+
+// المشروع الهابط يبدأ من أعلى قمة خلال النافذة
+tD     = -ta.highestbars(high, L)
+startD = high[tD]
+evD    = startD - close
+pvD    = tD * rate
+acD    = tD > 0 ? (cumVol - cumVol[tD]) / avgVol : na
+spiD   = tD > 0 and pvD > 0 ? evD / pvD : na
+cpiD   = tD > 0 and acD > 0 and rate > 0 ? (evD / rate) / acD : na
+
+// ---------- متابعة الصفقة ----------
+var int   dir    = 0
+var float stopP  = na
+var float entryP = na
+var line  lnStop = na
+
+exitSig = false
+if dir == 1
+    why = low <= stopP ? "فشل المشروع" : spiU < spiOut ? "تأخر عن الجدول" : cpiU < cpiOut ? "تجاوز التكلفة" : ""
+    if why != ""
+        label.new(bar_index, high, "خروج: " + why + "\n" + str.tostring((close - entryP) / entryP * 100, "#.##") + "%", style = label.style_label_down, color = color.gray, textcolor = color.white, size = size.small)
+        dir := 0
+        exitSig := true
+    else
+        line.set_x2(lnStop, bar_index)
+else if dir == -1
+    why = high >= stopP ? "فشل المشروع" : spiD < spiOut ? "تأخر عن الجدول" : cpiD < cpiOut ? "تجاوز التكلفة" : ""
+    if why != ""
+        label.new(bar_index, low, "خروج: " + why + "\n" + str.tostring((entryP - close) / entryP * 100, "#.##") + "%", style = label.style_label_up, color = color.gray, textcolor = color.white, size = size.small)
+        dir := 0
+        exitSig := true
+    else
+        line.set_x2(lnStop, bar_index)
+
+longSig  = dir == 0 and not exitSig and tU >= minT and spiU >= spiIn and cpiU >= cpiIn and close > close[1]
+shortSig = dir == 0 and not exitSig and allowShort and tD >= minT and spiD >= spiIn and cpiD >= cpiIn and close < close[1]
+
+if longSig
+    dir    := 1
+    entryP := close
+    stopP  := startU
+    lnStop := line.new(bar_index, stopP, bar_index, stopP, color = color.red, style = line.style_dashed, width = 2)
+    label.new(bar_index, low, "شراء " + str.tostring(close, format.mintick) + "\nوقف " + str.tostring(stopP, format.mintick) + "\nSPI " + str.tostring(spiU, "#.##") + "  CPI " + str.tostring(cpiU, "#.##"), style = label.style_label_up, color = #1f4e8c, textcolor = color.white, size = size.small)
+if shortSig
+    dir    := -1
+    entryP := close
+    stopP  := startD
+    lnStop := line.new(bar_index, stopP, bar_index, stopP, color = color.red, style = line.style_dashed, width = 2)
+    label.new(bar_index, high, "بيع " + str.tostring(close, format.mintick) + "\nوقف " + str.tostring(stopP, format.mintick) + "\nSPI " + str.tostring(spiD, "#.##") + "  CPI " + str.tostring(cpiD, "#.##"), style = label.style_label_down, color = color.red, textcolor = color.white, size = size.small)
+
+// ---------- خط الخطة ----------
+var line planU = na
+var line planD = na
+if showPlan and barstate.islast
+    line.delete(planU)
+    line.delete(planD)
+    planU := line.new(bar_index - tU, startU, bar_index, startU + pvU, color = #1f4e8c, width = 2, style = line.style_dotted)
+    planD := line.new(bar_index - tD, startD, bar_index, startD - pvD, color = color.gray, width = 2, style = line.style_dotted)
+
+barcolor(dir == 1 ? #1f4e8c : dir == -1 ? color.red : na, title = "لون الصفقة المفتوحة")
+
+// ---------- جدول الحالة ----------
+status(spi, cpi) =>
+    na(spi) or na(cpi) ? "لا يوجد" : spi >= 1 and cpi >= 1 ? "متقدم وموفّر" : spi >= 1 ? "متقدم ومكلف" : cpi >= 1 ? "متأخر وموفّر" : "متأخر ومكلف"
+stColor(spi, cpi) =>
+    na(spi) or na(cpi) ? color.gray : spi >= 1 and cpi >= 1 ? #6fa8ff : spi < 1 and cpi < 1 ? color.red : color.silver
+
+var table t = table.new(position.top_right, 3, 6, bgcolor = #1c2733, border_color = #5b6b7b, border_width = 1)
+if barstate.islast
+    table.cell(t, 0, 0, "EVT", text_color = color.white)
+    table.cell(t, 1, 0, "صاعد", text_color = color.white)
+    table.cell(t, 2, 0, "هابط", text_color = color.white)
+    table.cell(t, 0, 1, "عمر المشروع", text_color = color.silver)
+    table.cell(t, 1, 1, str.tostring(tU), text_color = color.white)
+    table.cell(t, 2, 1, str.tostring(tD), text_color = color.white)
+    table.cell(t, 0, 2, "SPI الجدول", text_color = color.silver)
+    table.cell(t, 1, 2, str.tostring(spiU, "#.##"), text_color = spiU >= 1 ? #6fa8ff : color.red)
+    table.cell(t, 2, 2, str.tostring(spiD, "#.##"), text_color = spiD >= 1 ? #6fa8ff : color.red)
+    table.cell(t, 0, 3, "CPI التكلفة", text_color = color.silver)
+    table.cell(t, 1, 3, str.tostring(cpiU, "#.##"), text_color = cpiU >= 1 ? #6fa8ff : color.red)
+    table.cell(t, 2, 3, str.tostring(cpiD, "#.##"), text_color = cpiD >= 1 ? #6fa8ff : color.red)
+    table.cell(t, 0, 4, "التقييم", text_color = color.silver)
+    table.cell(t, 1, 4, status(spiU, cpiU), text_color = stColor(spiU, cpiU))
+    table.cell(t, 2, 4, status(spiD, cpiD), text_color = stColor(spiD, cpiD))
+    table.cell(t, 0, 5, "الحالة", text_color = color.silver)
+    table.cell(t, 1, 5, dir == 1 ? "شراء مفتوح" : dir == -1 ? "بيع مفتوح" : "انتظار", text_color = color.white)
+    table.cell(t, 2, 5, "", text_color = color.white)
+
+// ---------- التنبيهات ----------
+alertcondition(longSig,  "EVT شراء", "EVT: مشروع صاعد متقدم وموفّر على {{ticker}} عند {{close}}")
+alertcondition(shortSig, "EVT بيع",  "EVT: مشروع هابط متقدم وموفّر على {{ticker}} عند {{close}}")
+alertcondition(exitSig,  "EVT خروج", "EVT: إشارة خروج على {{ticker}} عند {{close}}")
