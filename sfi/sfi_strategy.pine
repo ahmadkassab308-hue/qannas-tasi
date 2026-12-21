@@ -1,0 +1,113 @@
+//@version=5
+// ============================================================
+//  SFI  —  مؤشر الكلال الهيكلي للسعر
+//  فكرة الطريقة: نعامل مستويات الدعم والمقاومة كعناصر إنشائية
+//  تتعرض لدورات تحميل. كل اختبار للمستوى بحجم تداول مرتفع يضيف
+//  "ضرر كلال" وفق قاعدة ماينر. حين يصل الضرر المتراكم إلى 1
+//  يعتبر المستوى منهارًا إنشائيًا، ونبحث عن كسر حقيقي مصحوب
+//  بانفعال يتجاوز حد الخضوع.
+//  الخروج: وقف خلف المستوى المنهار، هدف بنسبة عائد/مخاطرة،
+//  خروج زمني، وخروج "تصلب" حين يعود السوق لامتصاص الحمل دون حركة.
+// ============================================================
+strategy("SFI مؤشر الكلال الهيكلي", overlay = true,
+     initial_capital = 100000, default_qty_type = strategy.percent_of_equity,
+     default_qty_value = 10, commission_type = strategy.commission.percent,
+     commission_value = 0.1, process_orders_on_close = true)
+
+// ---------- المدخلات ----------
+n          = input.int(20,    "نافذة الحمل والمدى المرن", minval = 5)
+L          = input.int(30,    "نافذة تحديد المستوى", minval = 5)
+tolPct     = input.float(0.5, "سماحية اللمس (× المدى المرن)", step = 0.05)
+mExp       = input.float(1.5, "أس منحنى الكلال m", step = 0.1)
+Ncyc       = input.float(3.0, "دورات الانهيار N", step = 0.5)
+yieldS     = input.float(1.3, "عتبة الخضوع (انفعال الكسر)", step = 0.1)
+minLoad    = input.float(1.0, "أدنى حمل لشمعة الكسر", step = 0.1)
+stopMult   = input.float(1.5, "مسافة الوقف خلف المستوى (× المدى المرن)", step = 0.1)
+rr         = input.float(2.0, "نسبة العائد إلى المخاطرة", step = 0.25)
+maxBars    = input.int(15,    "أقصى عمر للصفقة بالشموع")
+hardK      = input.float(1.8, "عتبة التصلب للخروج", step = 0.1)
+allowShort = input.bool(true, "السماح بالبيع على المكشوف")
+
+// ---------- الحمل والانفعال والصلابة ----------
+dC      = math.abs(close - close[1])
+elastic = ta.sma(dC, n)                       // المدى المرن: متوسط الإزاحة الطبيعية
+load    = volume / ta.sma(volume, n)          // الحمل النسبي
+strain  = dC / math.max(elastic, syminfo.mintick)  // الانفعال النسبي
+E       = load / math.max(strain, 0.1)        // معامل صلابة السوق
+K       = ta.ema(E, 5) / ta.sma(E, n)         // نسبة الصلابة الحالية إلى المعتادة
+
+// ---------- المستويات وتراكم الكلال ----------
+R   = ta.highest(high, L)[1]
+S   = ta.lowest(low, L)[1]
+tol = tolPct * elastic
+
+var float refR = na
+var float refS = na
+var float DR   = 0.0
+var float DS   = 0.0
+var int   cR   = 0
+var int   cS   = 0
+
+if na(refR) or math.abs(R - refR) > tol
+    refR := R
+    DR   := 0.0
+    cR   := 0
+if na(refS) or math.abs(S - refS) > tol
+    refS := S
+    DS   := 0.0
+    cS   := 0
+
+touchR = high >= refR - tol and close < refR
+touchS = low  <= refS + tol and close > refS
+if touchR and not na(load)
+    DR += math.pow(load, mExp) / Ncyc
+    cR += 1
+if touchS and not na(load)
+    DS += math.pow(load, mExp) / Ncyc
+    cS += 1
+
+// ---------- إشارات الانهيار ----------
+longSig  = DR >= 1 and close > refR and strain >= yieldS and load >= minLoad
+shortSig = DS >= 1 and close < refS and strain >= yieldS and load >= minLoad and allowShort
+
+flat = strategy.position_size == 0
+if longSig and flat
+    stopP = refR - stopMult * elastic
+    risk  = close - stopP
+    strategy.entry("SFI-L", strategy.long, comment = "انهيار مقاومة D=" + str.tostring(DR, "#.##"))
+    strategy.exit("XL", "SFI-L", stop = stopP, limit = close + rr * risk)
+    alert("SFI شراء: انهيار مقاومة " + str.tostring(refR) + " وقف " + str.tostring(stopP), alert.freq_once_per_bar_close)
+if shortSig and flat
+    stopP = refS + stopMult * elastic
+    risk  = stopP - close
+    strategy.entry("SFI-S", strategy.short, comment = "انهيار دعم D=" + str.tostring(DS, "#.##"))
+    strategy.exit("XS", "SFI-S", stop = stopP, limit = close - rr * risk)
+    alert("SFI بيع: انهيار دعم " + str.tostring(refS) + " وقف " + str.tostring(stopP), alert.freq_once_per_bar_close)
+
+// خروج زمني وخروج التصلب
+if strategy.position_size != 0
+    age = bar_index - strategy.opentrades.entry_bar_index(0)
+    if age >= maxBars
+        strategy.close_all(comment = "خروج زمني")
+    else if K >= hardK and age >= 2
+        strategy.close_all(comment = "تصلب السوق")
+
+// ---------- الرسم ----------
+dmgColor(d) => d >= 1 ? color.new(color.red, 0) : d >= 0.6 ? color.new(color.orange, 0) : color.new(color.gray, 40)
+plot(refR, "المقاومة", dmgColor(DR), 2, plot.style_stepline)
+plot(refS, "الدعم",    dmgColor(DS), 2, plot.style_stepline)
+plotshape(longSig,  "شراء", shape.triangleup,   location.belowbar, color.new(#1f4e8c, 0), size = size.small)
+plotshape(shortSig, "بيع",  shape.triangledown, location.abovebar, color.new(color.red, 0), size = size.small)
+
+var table t = table.new(position.top_right, 2, 5, bgcolor = color.new(#1c2733, 0), border_color = color.new(#5b6b7b, 0), border_width = 1)
+if barstate.islast
+    table.cell(t, 0, 0, "SFI", text_color = color.white)
+    table.cell(t, 1, 0, "القيمة", text_color = color.white)
+    table.cell(t, 0, 1, "كلال المقاومة", text_color = color.silver)
+    table.cell(t, 1, 1, str.tostring(DR, "#.##") + " (" + str.tostring(cR) + " لمسة)", text_color = DR >= 1 ? color.red : color.white)
+    table.cell(t, 0, 2, "كلال الدعم", text_color = color.silver)
+    table.cell(t, 1, 2, str.tostring(DS, "#.##") + " (" + str.tostring(cS) + " لمسة)", text_color = DS >= 1 ? color.red : color.white)
+    table.cell(t, 0, 3, "نسبة الصلابة K", text_color = color.silver)
+    table.cell(t, 1, 3, str.tostring(K, "#.##"), text_color = K >= hardK ? color.orange : color.white)
+    table.cell(t, 0, 4, "الانفعال", text_color = color.silver)
+    table.cell(t, 1, 4, str.tostring(strain, "#.##"), text_color = strain >= yieldS ? color.red : color.white)
