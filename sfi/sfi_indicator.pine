@@ -1,0 +1,138 @@
+//@version=5
+// ============================================================
+//  SFI  —  مؤشر الكلال الهيكلي للسعر (نسخة المؤشر على الشارت)
+//  يرسم الدعم والمقاومة ملونين حسب الضرر المتراكم،
+//  ويضع إشارة الشراء أو البيع مع خطي الوقف والهدف،
+//  ويعرض جدولًا بالقراءة الحالية، ويرسل تنبيهات.
+// ============================================================
+indicator("SFI مؤشر الكلال الهيكلي", shorttitle = "SFI", overlay = true, max_lines_count = 300, max_labels_count = 300)
+
+// ---------- المدخلات ----------
+n          = input.int(20,    "نافذة الحمل والمدى المرن", minval = 5)
+L          = input.int(30,    "نافذة تحديد المستوى", minval = 5)
+tolPct     = input.float(0.5, "سماحية اللمس (× المدى المرن)", step = 0.05)
+mExp       = input.float(1.5, "أس منحنى الكلال m", step = 0.1)
+Ncyc       = input.float(3.0, "دورات الانهيار N", step = 0.5)
+yieldS     = input.float(1.3, "عتبة الخضوع (انفعال الكسر)", step = 0.1)
+minLoad    = input.float(1.0, "أدنى حمل لشمعة الكسر", step = 0.1)
+stopMult   = input.float(1.5, "مسافة الوقف خلف المستوى (× المدى المرن)", step = 0.1)
+rr         = input.float(2.0, "نسبة العائد إلى المخاطرة", step = 0.25)
+maxBars    = input.int(15,    "أقصى عمر للصفقة بالشموع")
+hardK      = input.float(1.8, "عتبة التصلب للخروج", step = 0.1)
+allowShort = input.bool(true, "إظهار إشارات البيع")
+showTouch  = input.bool(true, "إظهار نقاط اللمس")
+
+// ---------- الحمل والانفعال والصلابة ----------
+dC      = math.abs(close - close[1])
+elastic = ta.sma(dC, n)
+load    = volume / ta.sma(volume, n)
+strain  = dC / math.max(elastic, syminfo.mintick)
+E       = load / math.max(strain, 0.1)
+K       = ta.ema(E, 5) / ta.sma(E, n)
+
+// ---------- المستويات وتراكم الكلال ----------
+R   = ta.highest(high, L)[1]
+S   = ta.lowest(low, L)[1]
+tol = tolPct * elastic
+
+var float refR = na
+var float refS = na
+var float DR   = 0.0
+var float DS   = 0.0
+var int   cR   = 0
+var int   cS   = 0
+
+if na(refR) or math.abs(R - refR) > tol
+    refR := R
+    DR   := 0.0
+    cR   := 0
+if na(refS) or math.abs(S - refS) > tol
+    refS := S
+    DS   := 0.0
+    cS   := 0
+
+touchR = high >= refR - tol and close < refR and not na(load)
+touchS = low  <= refS + tol and close > refS and not na(load)
+if touchR
+    DR += math.pow(load, mExp) / Ncyc
+    cR += 1
+if touchS
+    DS += math.pow(load, mExp) / Ncyc
+    cS += 1
+
+// ---------- متابعة الصفقة الافتراضية ----------
+var int   dir    = 0
+var float entryP = na
+var float stopP  = na
+var float tpP    = na
+var int   entryB = na
+var line  lnStop = na
+var line  lnTp   = na
+
+exitLong  = false
+exitShort = false
+if dir != 0
+    age = bar_index - entryB
+    hitStop = dir == 1 ? low <= stopP : high >= stopP
+    hitTp   = dir == 1 ? high >= tpP  : low <= tpP
+    why = hitStop ? "وقف" : hitTp ? "هدف" : age >= maxBars ? "زمني" : (K >= hardK and age >= 2) ? "تصلب" : ""
+    if why != ""
+        col = why == "هدف" ? #1f4e8c : why == "وقف" ? color.red : color.gray
+        label.new(bar_index, dir == 1 ? high : low, "خروج: " + why, style = dir == 1 ? label.style_label_down : label.style_label_up, color = col, textcolor = color.white, size = size.small)
+        exitLong  := dir == 1
+        exitShort := dir == -1
+        dir := 0
+    else
+        line.set_x2(lnStop, bar_index)
+        line.set_x2(lnTp, bar_index)
+
+longSig  = dir == 0 and DR >= 1 and close > refR and strain >= yieldS and load >= minLoad
+shortSig = dir == 0 and allowShort and DS >= 1 and close < refS and strain >= yieldS and load >= minLoad
+
+if longSig
+    dir    := 1
+    entryP := close
+    stopP  := refR - stopMult * elastic
+    tpP    := close + rr * (close - stopP)
+    entryB := bar_index
+    lnStop := line.new(bar_index, stopP, bar_index, stopP, color = color.red, style = line.style_dashed, width = 2)
+    lnTp   := line.new(bar_index, tpP, bar_index, tpP, color = #1f4e8c, style = line.style_dashed, width = 2)
+    label.new(bar_index, low, "شراء " + str.tostring(close, format.mintick) + "\nوقف " + str.tostring(stopP, format.mintick) + "\nهدف " + str.tostring(tpP, format.mintick) + "\nD=" + str.tostring(DR, "#.##"), style = label.style_label_up, color = #1f4e8c, textcolor = color.white, size = size.small)
+if shortSig
+    dir    := -1
+    entryP := close
+    stopP  := refS + stopMult * elastic
+    tpP    := close - rr * (stopP - close)
+    entryB := bar_index
+    lnStop := line.new(bar_index, stopP, bar_index, stopP, color = color.red, style = line.style_dashed, width = 2)
+    lnTp   := line.new(bar_index, tpP, bar_index, tpP, color = #1f4e8c, style = line.style_dashed, width = 2)
+    label.new(bar_index, high, "بيع " + str.tostring(close, format.mintick) + "\nوقف " + str.tostring(stopP, format.mintick) + "\nهدف " + str.tostring(tpP, format.mintick) + "\nD=" + str.tostring(DS, "#.##"), style = label.style_label_down, color = color.red, textcolor = color.white, size = size.small)
+
+// ---------- الرسم ----------
+dmgColor(d) => d >= 1 ? color.red : d >= 0.6 ? color.orange : color.new(color.gray, 30)
+plot(refR, "المقاومة", dmgColor(DR), 2, plot.style_stepline)
+plot(refS, "الدعم",    dmgColor(DS), 2, plot.style_stepline)
+plotshape(showTouch and touchR, "لمس المقاومة", shape.circle, location.abovebar, color.new(color.orange, 20), size = size.tiny)
+plotshape(showTouch and touchS, "لمس الدعم",    shape.circle, location.belowbar, color.new(color.orange, 20), size = size.tiny)
+bgcolor(DR >= 1 or DS >= 1 ? color.new(color.red, 92) : na, title = "مستوى مستنفد")
+
+var table t = table.new(position.top_right, 2, 6, bgcolor = color.new(#1c2733, 0), border_color = color.new(#5b6b7b, 0), border_width = 1)
+if barstate.islast
+    table.cell(t, 0, 0, "SFI", text_color = color.white)
+    table.cell(t, 1, 0, "القراءة", text_color = color.white)
+    table.cell(t, 0, 1, "كلال المقاومة", text_color = color.silver)
+    table.cell(t, 1, 1, str.tostring(DR, "#.##") + " (" + str.tostring(cR) + " لمسة)", text_color = DR >= 1 ? color.red : color.white)
+    table.cell(t, 0, 2, "كلال الدعم", text_color = color.silver)
+    table.cell(t, 1, 2, str.tostring(DS, "#.##") + " (" + str.tostring(cS) + " لمسة)", text_color = DS >= 1 ? color.red : color.white)
+    table.cell(t, 0, 3, "نسبة الصلابة K", text_color = color.silver)
+    table.cell(t, 1, 3, str.tostring(K, "#.##"), text_color = K >= hardK ? color.orange : color.white)
+    table.cell(t, 0, 4, "الانفعال", text_color = color.silver)
+    table.cell(t, 1, 4, str.tostring(strain, "#.##"), text_color = strain >= yieldS ? color.red : color.white)
+    table.cell(t, 0, 5, "الحالة", text_color = color.silver)
+    table.cell(t, 1, 5, dir == 1 ? "صفقة شراء مفتوحة" : dir == -1 ? "صفقة بيع مفتوحة" : "انتظار", text_color = dir == 0 ? color.white : #6fa8ff)
+
+// ---------- التنبيهات ----------
+alertcondition(longSig,  "SFI شراء", "SFI: انهيار مقاومة مستنفدة على {{ticker}} عند {{close}}")
+alertcondition(shortSig, "SFI بيع",  "SFI: انهيار دعم مستنفد على {{ticker}} عند {{close}}")
+alertcondition(exitLong or exitShort, "SFI خروج", "SFI: إشارة خروج على {{ticker}} عند {{close}}")
+alertcondition((DR >= 1 and DR[1] < 1) or (DS >= 1 and DS[1] < 1), "SFI مستوى مستنفد", "SFI: مستوى بلغ الكلال على {{ticker}}، راقب الكسر")
