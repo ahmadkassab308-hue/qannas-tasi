@@ -1,0 +1,559 @@
+//@version=6
+// Kassab ZScore Reversion — استنساخ دقيق لمؤشر cTrader "ZScore Reversion" (ZScoreProbIndicator)
+// المنطق منقول من الكود المفكوك + لوحة توصية حيّة بالعربي وتنبيهات (إضافة كساب الإلزامية)
+// الإصدار 2: إشارات بيع وشراء متناظرة، حد تطرف متكيف لكل اتجاه، نظام تأكيدات بالنقاط، يعمل على كل الفريمات
+indicator("Kassab ZScore Reversion | ارتداد Z-Score", shorttitle = "Kassab ZScore", overlay = false, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 5000, calc_bars_count = 5000)
+
+// ================= إعدادات الأصل =================
+zLen = input.int(99, "Lookback Length | طول نافذة Z-Score")
+plotType = input.string("Área", "Plot Type | نوع الرسم", tooltip = "إذا بدأت القيمة بـ Área أو area يُرسم Z على شكل أعمدة، وإلا لا يُرسم")
+txtColIn = input.string("White", "Text Colour | لون النصوص", tooltip = "White أو Black أو Blue (غير حساس لحالة الأحرف)")
+smaLen = input.int(99, "SMA Length | طول المتوسط")
+showSMA = input.bool(true, "Show SMA | إظهار متوسط Z")
+showSD = input.bool(false, "Show SD Bands | إظهار نطاقي الانحراف")
+fillZones = input.bool(true, "Fill Zones | تلوين المناطق")
+showZTable = input.bool(false, "Show Z-Table | إظهار جدول Z")
+decimals = input.int(2, "Decimals | عدد الخانات العشرية")
+
+// ================= التوصية الحية (إضافة كساب) =================
+gR = "التوصية الحية والتنبيهات | Kassab"
+showPanel = input.bool(true, "إظهار لوحة التوصية", group = gR)
+panelPosIn = input.string("أعلى اليمين", "مكان اللوحة", options = ["أعلى اليمين", "أعلى اليسار", "أسفل اليمين", "أسفل اليسار"], group = gR)
+showSig = input.bool(true, "إظهار ملصقات الشراء/البيع", group = gR)
+zEntry = input.float(2.0, "حد التطرف الأقصى للدخول (|Z|)", minval = 0.5, step = 0.1, group = gR)
+sigCloseOnly = input.bool(true, "الإشارات عند إغلاق الشمعة فقط", group = gR)
+useAlerts = input.bool(true, "تفعيل التنبيهات العربية الديناميكية", group = gR)
+keepScale = input.bool(true, "إبقاء مقياس اللوحة على نطاق Z (إخفاء عناصر الأصل المرسومة بإحداثيات السعر)", group = gR)
+showPriceLevels = input.bool(true, "عرض مستويات السعر المقابلة لـ −3σ … +3σ في اللوحة", group = gR)
+
+// ================= قوة الإشارات =================
+gS = "قوة الإشارات | Kassab"
+sigMode = input.string("قوي", "درجة الصرامة", options = ["متوازن", "قوي", "قوي جداً"], tooltip = "نسبة التأكيدات المطلوبة: متوازن 50%، قوي 65%، قوي جداً 80%", group = gS)
+useAdapt = input.bool(true, "حد تطرف متكيف لكل اتجاه", tooltip = "يحسب حداً مستقلاً للبيع وآخر للشراء من سلوك Z الأخير، فلا يختفي أحد الاتجاهين عندما يكون السوق في ترند", group = gS)
+adaptLen = input.int(200, "نافذة الحد المتكيف", minval = 50, maxval = 1000, group = gS)
+adaptPct = input.float(90, "النسبة المئوية للتطرف", minval = 75, maxval = 99, step = 1, group = gS)
+zFloor = input.float(1.2, "أقل حد تطرف مسموح (|Z|)", minval = 0.5, step = 0.1, group = gS)
+armBars = input.int(5, "مهلة التأكيد بعد التطرف (شموع)", minval = 1, maxval = 30, group = gS)
+minRR = input.float(1.0, "أقل عائد/مخاطرة حتى المتوسط", minval = 0.0, step = 0.1, group = gS)
+atrMult = input.float(0.5, "هامش الوقف خلف القمة/القاع (ATR)", minval = 0.0, step = 0.1, group = gS)
+useTrend = input.bool(true, "إشارات مع الترند (بيع في الهبوط وشراء في الصعود)", group = gS)
+pbZone = input.float(0.3, "قرب الارتداد من متوسط 20 (ATR)", minval = 0.0, maxval = 1.0, step = 0.1, group = gS)
+ctrPct = input.float(15, "تشديد الإشارات المعاكسة للترند (% إضافية)", minval = 0, maxval = 35, step = 5, group = gS)
+useHTF = input.bool(true, "تأكيد اتجاه الفريم الأعلى", group = gS)
+htfIn = input.timeframe("", "الفريم الأعلى (فارغ = تلقائي)", group = gS)
+autoWarm = input.bool(true, "العمل مع التاريخ القصير (شهري/أسبوعي/أسهم جديدة)", tooltip = "يبدأ الحساب بعد 30 شمعة بنافذة تتوسع حتى تبلغ الطول المحدد", group = gS)
+showOnPrice = input.bool(true, "إظهار الإشارات على شموع السعر أيضاً", group = gS)
+
+// ================= ألوان الأصل =================
+cGreen = #008000
+cYellow = #FFFF00
+cRed = #FF0000
+cAqua = #00FFFF
+fillTr = math.round(100 - 50 * 100.0 / 255.0)
+string tcl = str.lower(txtColIn)
+color txtCol = color.white
+if tcl == "black"
+    txtCol := color.black
+else if tcl == "blue"
+    txtCol := color.blue
+string pt = str.lower(plotType)
+bool isArea = str.startswith(pt, "área") or str.startswith(pt, "area")
+
+f_pos(string p) =>
+    string ps = position.top_right
+    if p == "أعلى اليسار"
+        ps := position.top_left
+    else if p == "أسفل اليمين"
+        ps := position.bottom_right
+    else if p == "أسفل اليسار"
+        ps := position.bottom_left
+    ps
+f_px(float p) =>
+    str.tostring(p, format.mintick)
+f_z2(float v) =>
+    na(v) ? "—" : f_px(v)
+f_z(float v) =>
+    na(v) ? "—" : str.tostring(v, "#.##")
+
+// ================= الحساب (نفس حلقات الأصل: انحراف معياري للمجتمع ÷ N) =================
+int minLen = autoWarm ? math.min(zLen, 30) : zLen
+int lenEff = math.min(zLen, math.max(bar_index + 1, minLen))
+bool warm = bar_index < minLen - 1
+float mean = na
+float sd = na
+float z = na
+if not warm
+    float s = 0.0
+    for i = 0 to lenEff - 1
+        s += close[i]
+    mean := s / lenEff
+    float q = 0.0
+    for j = 0 to lenEff - 1
+        q += math.pow(close[j] - mean, 2.0)
+    sd := math.sqrt(q / lenEff)
+    if sd == 0.0
+        sd := 1.0
+    z := (close - mean) / sd
+
+float zUp = 0.0
+float zDn = 0.0
+if not warm and isArea
+    if z >= 0.0
+        zUp := z
+    else
+        zDn := z
+
+var array<float> zArr = array.new<float>()
+if warm
+    array.push(zArr, 0.0)
+else
+    array.push(zArr, z)
+
+float zsma = na
+if showSMA and bar_index >= smaLen - 1
+    float s2 = 0.0
+    for k = 0 to smaLen - 1
+        s2 += array.get(zArr, bar_index - k)
+    zsma := s2 / smaLen
+var array<float> zsArr = array.new<float>()
+array.push(zsArr, zsma)
+
+float bandSd = na
+float smaMean = na
+if showSMA and showSD and bar_index >= smaLen - 1
+    float s3 = 0.0
+    int cnt3 = 0
+    for l = 0 to smaLen - 1
+        float v3 = array.get(zsArr, bar_index - l)
+        if not na(v3)
+            s3 += v3
+            cnt3 += 1
+    smaMean := cnt3 > 0 ? s3 / cnt3 : na
+    float q3 = 0.0
+    for m = 0 to smaLen - 1
+        float v4 = array.get(zsArr, bar_index - m)
+        if not na(v4) and not na(smaMean)
+            q3 += math.pow(v4 - smaMean, 2.0)
+    bandSd := math.sqrt(q3 / smaLen)
+
+plot(zUp, "ZScore Up", color = cGreen, style = plot.style_histogram, linewidth = 3)
+plot(zDn, "ZScore Down", color = cRed, style = plot.style_histogram, linewidth = 3)
+plot(zsma, "Z-SMA", color = color.white, linewidth = 2)
+
+// ================= الرسم على آخر شمعة =================
+var array<box> dBoxes = array.new<box>()
+var array<line> dLines = array.new<line>()
+var array<label> dLabs = array.new<label>()
+f_clear() =>
+    for b in dBoxes
+        box.delete(b)
+    array.clear(dBoxes)
+    for l in dLines
+        line.delete(l)
+    array.clear(dLines)
+    for lb in dLabs
+        label.delete(lb)
+    array.clear(dLabs)
+    true
+
+if barstate.islast
+    f_clear()
+    int x0 = math.max(0, last_bar_index - 4999)
+    // Fill Zones (ألفا 50): أخضر 0..1، أصفر 1..2، أحمر 2..3 وفوق وتحت الصفر
+    if fillZones
+        array.push(dBoxes, box.new(x0, 1.0, bar_index, 0.0, border_color = color.new(cGreen, fillTr), bgcolor = color.new(cGreen, fillTr)))
+        array.push(dBoxes, box.new(x0, 2.0, bar_index, 1.0, border_color = color.new(cYellow, fillTr), bgcolor = color.new(cYellow, fillTr)))
+        array.push(dBoxes, box.new(x0, 3.0, bar_index, 2.0, border_color = color.new(cRed, fillTr), bgcolor = color.new(cRed, fillTr)))
+        array.push(dBoxes, box.new(x0, 0.0, bar_index, -1.0, border_color = color.new(cGreen, fillTr), bgcolor = color.new(cGreen, fillTr)))
+        array.push(dBoxes, box.new(x0, -1.0, bar_index, -2.0, border_color = color.new(cYellow, fillTr), bgcolor = color.new(cYellow, fillTr)))
+        array.push(dBoxes, box.new(x0, -2.0, bar_index, -3.0, border_color = color.new(cRed, fillTr), bgcolor = color.new(cRed, fillTr)))
+    // SD Bands: خطان سماويان من بداية نافذة SMA إلى الشمعة الحالية
+    if showSMA and showSD and bar_index >= smaLen - 1 and not na(bandSd)
+        int xb = bar_index - smaLen + 1
+        float zsB = array.get(zsArr, xb)
+        if not na(zsB) and not na(zsma)
+            array.push(dLines, line.new(xb, zsB + bandSd, bar_index, zsma + bandSd, color = cAqua, width = 1))
+            array.push(dLines, line.new(xb, zsB - bandSd, bar_index, zsma - bandSd, color = cAqua, width = 1))
+    // نصوص الأصل: أسعار mean ± k·σ ونِسب الاحتمال — بإحداثيات السعر كما في الأصل
+    if not keepScale and not warm
+        array<float> lv = array.from(mean - 3.0 * sd, mean - 2.0 * sd, mean - sd, mean, mean + sd, mean + 2.0 * sd, mean + 3.0 * sd)
+        array<string> pr = array.from("0.13 %", "2.28 %", "16.00 %", "50.00 %", "16.00 %", "2.28 %", "0.13 %")
+        for n = 0 to 6
+            float yv = array.get(lv, n)
+            array.push(dLabs, label.new(bar_index, yv, str.tostring(math.round(yv, decimals)), style = label.style_none, textcolor = txtCol, size = size.small))
+            array.push(dLabs, label.new(bar_index + 1, yv - sd * 0.2, array.get(pr, n), style = label.style_none, textcolor = txtCol, size = size.small))
+    // Z-Table: كما في الأصل (خلايا التظليل معطّلة في الأصل بشرط && false)
+    if showZTable and not keepScale
+        array<string> r1 = array.from("Z-Score:", "-3", "-2", "-1", "0", "1", "2", "3")
+        array<string> r2 = array.from("Prob:", "0.0013", "0.0228", "0.1600", "0.5000", "0.8500", "0.9800", "0.9998")
+        array<color> rc = array.from(color.white, cRed, cYellow, cGreen, cGreen, cGreen, cYellow, cRed)
+        float top1 = low - 0.05 + 0.3
+        for j = 0 to 7
+            int xa = bar_index + 2 + j
+            array.push(dBoxes, box.new(xa, top1, xa + 1, top1 - 0.3, border_color = color.black, bgcolor = color.white))
+            array.push(dLabs, label.new(xa, top1 - 0.15, array.get(r1, j), style = label.style_none, textcolor = color.black, size = size.small))
+            color bg2 = array.get(rc, j)
+            array.push(dBoxes, box.new(xa, top1 - 0.3, xa + 1, top1 - 0.6, border_color = color.black, bgcolor = bg2))
+            array.push(dLabs, label.new(xa, top1 - 0.45, array.get(r2, j), style = label.style_none, textcolor = color.black, size = size.small))
+
+// ================= التوصية الحية (إضافة كساب) =================
+// كل شرط للبيع هو الصورة المعكوسة لشرط الشراء، فلا أفضلية لاتجاه على آخر
+bool okBar = not sigCloseOnly or barstate.isconfirmed
+
+// 1) حد التطرف: مستقل لكل اتجاه، بين zFloor و zEntry
+float upThr = zEntry
+float dnThr = -zEntry
+int zFrom = math.max(minLen - 1, bar_index - adaptLen + 1)
+if useAdapt and bar_index - zFrom + 1 >= 50
+    array<float> zWin = array.slice(zArr, zFrom, bar_index + 1)
+    float pUp = array.percentile_linear_interpolation(zWin, adaptPct)
+    float pDn = array.percentile_linear_interpolation(zWin, 100 - adaptPct)
+    upThr := math.min(zEntry, math.max(math.min(zFloor, zEntry), pUp))
+    dnThr := -math.min(zEntry, math.max(math.min(zFloor, zEntry), -pDn))
+
+// 2) الفريم الأعلى: تلقائي، وبقيمة الشمعة المغلقة فقط حتى لا يُعاد الرسم
+int tfSec = timeframe.in_seconds()
+string htfAuto = tfSec < 60 ? "5" : tfSec < 300 ? "15" : tfSec < 900 ? "60" : tfSec < 3600 ? "240" : tfSec < 86400 ? "1D" : tfSec < 604800 ? "1W" : tfSec < 2592000 ? "1M" : "12M"
+string htf = htfIn == "" ? htfAuto : htfIn
+bool htfValid = timeframe.in_seconds(htf) > timeframe.in_seconds()
+float htfDiff = request.security(syminfo.tickerid, htfValid ? htf : timeframe.period, (close - ta.ema(close, 20))[1], lookahead = barmerge.lookahead_on)
+int htfDir = not useHTF or not htfValid or na(htfDiff) ? 0 : htfDiff > 0 ? 1 : htfDiff < 0 ? -1 : 0
+
+// 3) مؤشرات التأكيد
+float atrV = ta.atr(14)
+float rsiV = ta.rsi(close, 14)
+float rsiHi = ta.highest(rsiV, 8)
+float rsiLo = ta.lowest(rsiV, 8)
+float volAvg = ta.sma(volume, 20)
+float volMax = ta.highest(volume, 5)
+bool hasVol = not na(volAvg) and volAvg > 0
+[diP, diM, adxV] = ta.dmi(14, 14)
+
+// 4) تتبع نوبة التطرف: قمتها للبيع وقاعها للشراء
+var int sArm = na
+var float sPkZ = na
+var float sPkP = na
+var int bArm = na
+var float bPkZ = na
+var float bPkP = na
+if not na(sArm) and bar_index - sArm > armBars
+    sArm := na
+if not na(bArm) and bar_index - bArm > armBars
+    bArm := na
+if not na(z) and z >= upThr
+    sPkZ := na(sArm) ? z : math.max(sPkZ, z)
+    sPkP := na(sArm) ? high : math.max(sPkP, high)
+    sArm := bar_index
+else if not na(sArm)
+    sPkP := math.max(sPkP, high)
+if not na(z) and z <= dnThr
+    bPkZ := na(bArm) ? z : math.min(bPkZ, z)
+    bPkP := na(bArm) ? low : math.min(bPkP, low)
+    bArm := bar_index
+else if not na(bArm)
+    bPkP := math.min(bPkP, low)
+
+// 5) قوة الإشارة = التأكيدات المتحققة ÷ التأكيدات المتاحة (الحجم والفريم الأعلى يُستبعدان إن لم تتوفر بياناتهما)
+f_pt(bool c) =>
+    c ? 1 : 0
+int avail = 4 + f_pt(hasVol) + f_pt(htfDir != 0)
+int volPt = f_pt(hasVol and volMax >= 1.3 * volAvg)
+int sellPts = f_pt(sPkZ >= zEntry) + f_pt(rsiHi >= 65) + f_pt(close < open and close < low[1]) + f_pt(not (diP > diM and adxV > 30 and adxV > adxV[1])) + volPt + f_pt(htfDir < 0)
+int buyPts = f_pt(bPkZ <= -zEntry) + f_pt(rsiLo <= 35) + f_pt(close > open and close > high[1]) + f_pt(not (diM > diP and adxV > 30 and adxV > adxV[1])) + volPt + f_pt(htfDir > 0)
+float sellPct = 100.0 * sellPts / avail
+float buyPct = 100.0 * buyPts / avail
+float needPct = sigMode == "متوازن" ? 50.0 : sigMode == "قوي" ? 65.0 : 80.0
+
+// 6) الوقف خلف القمة/القاع، والعائد حتى المتوسط يجب أن يغطي المخاطرة
+float sellSL = sPkP + atrMult * atrV
+float buySL = bPkP - atrMult * atrV
+bool sellRR = sellSL > close and (close - mean) >= minRR * (sellSL - close) and close > mean
+bool buyRR = buySL < close and (mean - close) >= minRR * (close - buySL) and close < mean
+// انعكاس عكس ترند واضح يحتاج تأكيدات أكثر
+bool trendDn = not na(mean[10]) and mean < mean[10] and htfDir <= 0
+bool trendUp = not na(mean[10]) and mean > mean[10] and htfDir >= 0
+bool sellRev = not na(z) and not na(sArm) and z < upThr and close < close[1] and sellPct >= needPct + (trendUp ? ctrPct : 0.0) and sellRR
+bool buyRev = not na(z) and not na(bArm) and z > dnThr and close > close[1] and buyPct >= needPct + (trendDn ? ctrPct : 0.0) and buyRR
+
+// 7) إشارات مع الترند: في الهبوط لا يصل Z إلى التطرف العلوي، فيكون البيع عند ارتداد السعر إلى متوسط 20 ثم رفضه (والشراء بالعكس)
+float ema20 = ta.ema(close, 20)
+float pHi5 = ta.highest(high, 5)
+float pLo5 = ta.lowest(low, 5)
+bool nearDn = ta.highest(high - (ema20 - pbZone * atrV), 5) >= 0
+bool nearUp = ta.lowest(low - (ema20 + pbZone * atrV), 5) <= 0
+bool wasDn = ta.lowest(z, 30) <= -1.0
+bool wasUp = ta.highest(z, 30) >= 1.0
+int availT = 4 + f_pt(hasVol) + f_pt(htfDir != 0)
+int volPtT = f_pt(hasVol and volume >= volAvg)
+int sellPtsT = f_pt(close < open and close < low[1]) + f_pt(diM > diP) + f_pt(rsiHi >= 50 and rsiV < 50) + f_pt(adxV > 20) + volPtT + f_pt(htfDir < 0)
+int buyPtsT = f_pt(close > open and close > high[1]) + f_pt(diP > diM) + f_pt(rsiLo <= 50 and rsiV > 50) + f_pt(adxV > 20) + volPtT + f_pt(htfDir > 0)
+float sellPctT = 100.0 * sellPtsT / availT
+float buyPctT = 100.0 * buyPtsT / availT
+float sellSLT = pHi5 + atrMult * atrV
+float buySLT = pLo5 - atrMult * atrV
+bool sellTr = useTrend and trendDn and ema20 < mean and close < ema20 and wasDn and nearDn and z > -zEntry and close < low[1] and sellPctT >= needPct and sellSLT > close
+bool buyTr = useTrend and trendUp and ema20 > mean and close > ema20 and wasUp and nearUp and z < zEntry and close > high[1] and buyPctT >= needPct and buySLT < close
+bool sellRaw = sellRev or sellTr
+bool buyRaw = buyRev or buyTr
+float sellStr = sellRev ? sellPct : sellPctT
+float buyStr = buyRev ? buyPct : buyPctT
+
+bool extLow = not na(z) and not na(z[1]) and z <= dnThr and z[1] > dnThr[1]
+bool extHigh = not na(z) and not na(z[1]) and z >= upThr and z[1] < upThr[1]
+bool crossUp0 = not na(z) and not na(z[1]) and z[1] < 0 and z >= 0
+bool crossDn0 = not na(z) and not na(z[1]) and z[1] > 0 and z <= 0
+
+// 8) إدارة الصفقة: ثلث الكمية عند كل هدف، والوقف ينتقل إلى الدخول بعد الهدف 1
+var int tDir = 0
+var float tEntry = na
+var float tSL = na
+var float tRisk = na
+var float tTP1 = na
+var float tTP2 = na
+var float tTP3 = na
+var bool tH1 = false
+var bool tH2 = false
+var int tStart = 0
+var float tR = 0.0
+var int nWinB = 0
+var int nLossB = 0
+var float sumRB = 0.0
+var int nWinS = 0
+var int nLossS = 0
+var float sumRS = 0.0
+var float lastPct = na
+var int lastDir = 0
+var bool lastRev = true
+bool evTP1 = false
+bool evTP2 = false
+bool evTP3 = false
+bool evSL = false
+bool evBE = false
+bool closed = false
+int closedDir = tDir
+if barstate.isconfirmed and tDir != 0 and bar_index > tStart
+    bool slHit = tDir > 0 ? low <= tSL : high >= tSL
+    bool h1 = tDir > 0 ? high >= tTP1 : low <= tTP1
+    bool h2 = tDir > 0 ? high >= tTP2 : low <= tTP2
+    bool h3 = tDir > 0 ? high >= tTP3 : low <= tTP3
+    if slHit
+        // عند فتح الشمعة بفجوة خلف الوقف يُحسب الخروج بسعر الافتتاح
+        float px = tDir > 0 ? math.min(open, tSL) : math.max(open, tSL)
+        float left = tH2 ? 1.0 / 3.0 : tH1 ? 2.0 / 3.0 : 1.0
+        tR += left * (px - tEntry) * tDir / tRisk
+        evSL := true
+        evBE := tH1
+        closed := true
+    else
+        if h1 and not tH1
+            tH1 := true
+            evTP1 := true
+            tR += math.abs(tTP1 - tEntry) / tRisk / 3.0
+            tSL := tEntry
+        if h2 and not tH2
+            tH2 := true
+            evTP2 := true
+            tR += math.abs(tTP2 - tEntry) / tRisk / 3.0
+        if h3
+            evTP3 := true
+            tR += math.abs(tTP3 - tEntry) / tRisk / 3.0
+            closed := true
+
+bool buySig = buyRaw and okBar and (closed or tDir <= 0)
+bool sellSig = sellRaw and okBar and (closed or tDir >= 0) and not buySig
+if not closed and ((buySig and tDir < 0) or (sellSig and tDir > 0))
+    float left2 = tH2 ? 1.0 / 3.0 : tH1 ? 2.0 / 3.0 : 1.0
+    tR += left2 * (close - tEntry) * tDir / tRisk
+    closed := true
+if closed
+    if closedDir > 0
+        sumRB += tR
+        nWinB += tR > 0 ? 1 : 0
+        nLossB += tR > 0 ? 0 : 1
+    else
+        sumRS += tR
+        nWinS += tR > 0 ? 1 : 0
+        nLossS += tR > 0 ? 0 : 1
+    tDir := 0
+if buySig or sellSig
+    int nd = buySig ? 1 : -1
+    tDir := nd
+    tEntry := close
+    tSL := buySig ? (buyRev ? buySL : buySLT) : (sellRev ? sellSL : sellSLT)
+    bool rev = buySig ? buyRev : sellRev
+    lastRev := rev
+    tRisk := math.abs(tEntry - tSL)
+    tTP1 := rev ? mean : tEntry + nd * tRisk
+    tTP2 := rev ? mean + nd * sd : tEntry + nd * 2.0 * tRisk
+    tTP3 := rev ? mean + nd * 2.0 * sd : tEntry + nd * 3.0 * tRisk
+    tH1 := false
+    tH2 := false
+    tR := 0.0
+    tStart := bar_index
+    lastPct := buySig ? buyStr : sellStr
+    lastDir := nd
+    if buySig
+        bArm := na
+    else
+        sArm := na
+
+if buySig
+    string tb = (buyRev ? "شراء ارتداد ▲ " : "شراء ترند ▲ ") + str.tostring(buyStr, "0") + "%"
+    if showSig
+        label.new(bar_index, z, tb, style = label.style_label_up, color = color.new(#00c853, 10), textcolor = color.white, size = size.small)
+    if showOnPrice
+        label.new(bar_index, low, tb, style = label.style_label_up, color = color.new(#00c853, 10), textcolor = color.white, size = size.small, force_overlay = true)
+if sellSig
+    string ts = (sellRev ? "بيع ارتداد ▼ " : "بيع ترند ▼ ") + str.tostring(sellStr, "0") + "%"
+    if showSig
+        label.new(bar_index, z, ts, style = label.style_label_down, color = color.new(#d50000, 10), textcolor = color.white, size = size.small)
+    if showOnPrice
+        label.new(bar_index, high, ts, style = label.style_label_down, color = color.new(#d50000, 10), textcolor = color.white, size = size.small, force_overlay = true)
+plot(upThr, "حد البيع", color = color.new(#d50000, 30), linewidth = 1)
+plot(dnThr, "حد الشراء", color = color.new(#00c853, 30), linewidth = 1)
+
+// ================= اللوحة =================
+var table pnl = table.new(f_pos(panelPosIn), 2, 23, bgcolor = color.new(#131722, 10), frame_color = cAqua, frame_width = 1, border_color = #2a2e39, border_width = 1)
+f_stat(int w, int l, float r) =>
+    int t = w + l
+    t == 0 ? "—" : str.tostring(w) + " رابحة / " + str.tostring(l) + " خاسرة (" + str.tostring(100.0 * w / t, "0") + "%) | متوسط " + str.tostring(r / t, "0.00") + "R"
+f_row(int r, string a, string b, color bc) =>
+    table.cell(pnl, 0, r, a, text_color = color.silver, text_size = size.small, text_halign = text.align_right)
+    table.cell(pnl, 1, r, b, text_color = bc, text_size = size.small, text_halign = text.align_right)
+    true
+if showPanel and barstate.islast
+    string recTxt = "انتظار"
+    color recCol = color.new(#455a64, 0)
+    if tDir > 0
+        recTxt := "شراء ▲"
+        recCol := color.new(#00a152, 0)
+    else if tDir < 0
+        recTxt := "بيع ▼"
+        recCol := color.new(#c51162, 0)
+    float rE = na
+    float rS = na
+    float q1 = na
+    float q2 = na
+    float q3 = na
+    string note = "Z داخل النطاق الطبيعي"
+    if tDir != 0
+        rE := tEntry
+        rS := tSL
+        q1 := tTP1
+        q2 := tTP2
+        q3 := tTP3
+        note := "صفقة نشطة منذ " + str.tostring(bar_index - tStart) + " شمعة"
+    else if not na(z) and not na(mean)
+        rE := close
+        q1 := mean
+        if z < 0
+            rS := mean - 3.0 * sd
+            q2 := mean + sd
+            q3 := mean + 2.0 * sd
+            note := z <= dnThr ? "مرجعي شراء: Z متطرف للأسفل، انتظر العودة فوق " + f_z(dnThr) : "مرجعي شراء: Z تحت الصفر"
+        else
+            rS := mean + 3.0 * sd
+            q2 := mean - sd
+            q3 := mean - 2.0 * sd
+            note := z >= upThr ? "مرجعي بيع: Z متطرف للأعلى، انتظر العودة تحت +" + f_z(upThr) : "مرجعي بيع: Z فوق الصفر"
+    float rk = tDir != 0 ? tRisk : math.abs(rE - rS)
+    string rrTxt = "—"
+    if not na(rk) and rk > 0 and not na(q1)
+        rrTxt := "1:" + str.tostring(math.abs(q1 - rE) / rk, "0.0") + " / 1:" + str.tostring(math.abs(q2 - rE) / rk, "0.0") + " / 1:" + str.tostring(math.abs(q3 - rE) / rk, "0.0")
+    string pre = tDir != 0 ? "" : "(مرجعي) "
+    string m1 = tDir != 0 and tH1 ? " ✔" : ""
+    string m2 = tDir != 0 and tH2 ? " ✔" : ""
+    string sE = na(rE) ? "—" : f_px(rE)
+    string sS = na(rS) ? "—" : f_px(rS)
+    string s1 = na(q1) ? "—" : f_px(q1) + m1
+    string s2 = na(q2) ? "—" : f_px(q2) + m2
+    string s3 = na(q3) ? "—" : f_px(q3)
+    string zoneTxt = "—"
+    if not na(z)
+        if z >= 3
+            zoneTxt := "فوق +3 (0.13%)"
+        else if z >= 2
+            zoneTxt := "+2 … +3 (2.28%)"
+        else if z >= 1
+            zoneTxt := "+1 … +2 (16%)"
+        else if z >= 0
+            zoneTxt := "0 … +1 (50%)"
+        else if z >= -1
+            zoneTxt := "−1 … 0 (50%)"
+        else if z >= -2
+            zoneTxt := "−2 … −1 (16%)"
+        else if z >= -3
+            zoneTxt := "−3 … −2 (2.28%)"
+        else
+            zoneTxt := "تحت −3 (0.13%)"
+    table.cell(pnl, 0, 0, "ZScore Reversion | " + syminfo.ticker + " | " + timeframe.period, text_color = color.white, text_size = size.small, bgcolor = color.new(#1b5e20, 10))
+    table.merge_cells(pnl, 0, 0, 1, 0)
+    table.cell(pnl, 0, 1, "التوصية الآن: " + recTxt, text_color = color.white, text_size = size.normal, bgcolor = recCol)
+    table.merge_cells(pnl, 0, 1, 1, 1)
+    color zc = z >= 0 ? cGreen : #ff5252
+    if na(z)
+        zc := color.gray
+    f_row(2, "Z-Score الحالي", f_z(z), zc)
+    f_row(3, "منطقة الاحتمال", zoneTxt, color.white)
+    f_row(4, "Z-SMA", f_z(zsma), color.white)
+    f_row(5, pre + "الدخول", sE, color.white)
+    f_row(6, pre + "وقف الخسارة", sS, #ff5252)
+    f_row(7, pre + "الهدف 1", s1, #69f0ae)
+    f_row(8, pre + "الهدف 2", s2, #69f0ae)
+    f_row(9, pre + "الهدف 3", s3, #69f0ae)
+    f_row(10, "العائد إلى المخاطرة", rrTxt, color.white)
+    string lv3m = showPriceLevels and not na(mean) ? f_px(mean - 3 * sd) : "—"
+    string lv2m = showPriceLevels and not na(mean) ? f_px(mean - 2 * sd) : "—"
+    string lv1m = showPriceLevels and not na(mean) ? f_px(mean - sd) : "—"
+    string lv0 = showPriceLevels and not na(mean) ? f_px(mean) : "—"
+    string lv1p = showPriceLevels and not na(mean) ? f_px(mean + sd) : "—"
+    string lv2p = showPriceLevels and not na(mean) ? f_px(mean + 2 * sd) : "—"
+    string lv3p = showPriceLevels and not na(mean) ? f_px(mean + 3 * sd) : "—"
+    f_row(11, "−3σ (0.13%) / −2σ (2.28%)", lv3m + " / " + lv2m, #ff8a80)
+    f_row(12, "−1σ (16%) / المتوسط (50%)", lv1m + " / " + lv0, color.white)
+    f_row(13, "+1σ (16%) / +2σ (2.28%)", lv1p + " / " + lv2p, color.white)
+    f_row(14, "+3σ (0.13%)", lv3p, #ff8a80)
+    f_row(15, "المتوسط / الانحراف المعياري", (na(mean) ? "—" : f_px(mean)) + " / " + f_z2(sd), color.white)
+    f_row(16, "الحالة", note, color.orange)
+    f_row(17, "إحصائيات الشراء", f_stat(nWinB, nLossB, sumRB), #69f0ae)
+    f_row(19, "إحصائيات البيع", f_stat(nWinS, nLossS, sumRS), #ff8a80)
+    f_row(20, "قوة آخر إشارة", na(lastPct) ? "—" : (lastDir > 0 ? "شراء " : "بيع ") + (lastRev ? "ارتداد " : "ترند ") + str.tostring(lastPct, "0") + "%", color.white)
+    f_row(21, "حد البيع / حد الشراء", f_z(upThr) + " / " + f_z(dnThr), color.white)
+    f_row(22, "اتجاه الفريم الأعلى (" + htf + ")", htfDir > 0 ? "صاعد ▲" : htfDir < 0 ? "هابط ▼" : "غير متاح", htfDir > 0 ? #69f0ae : htfDir < 0 ? #ff8a80 : color.gray)
+    f_row(18, "السعر الحالي", f_px(close), color.white)
+
+// ================= التنبيهات =================
+string zt = " | Z = " + f_z(z) + " | " + syminfo.ticker + " " + timeframe.period
+string lvT = " | الدخول " + f_px(tEntry) + " | الوقف " + f_px(tSL) + " | الهدف1 " + f_px(tTP1) + " | الهدف2 " + f_px(tTP2) + " | الهدف3 " + f_px(tTP3)
+if useAlerts
+    if buySig
+        alert("ZScore | " + (buyRev ? "شراء ▲ ارتداد من التطرف السفلي" : "شراء ▲ مع الترند الصاعد") + " | القوة " + str.tostring(buyStr, "0") + "%" + zt + lvT, alert.freq_once_per_bar_close)
+    if sellSig
+        alert("ZScore | " + (sellRev ? "بيع ▼ ارتداد من التطرف العلوي" : "بيع ▼ مع الترند الهابط") + " | القوة " + str.tostring(sellStr, "0") + "%" + zt + lvT, alert.freq_once_per_bar_close)
+    if extLow
+        alert("ZScore | دخول منطقة التطرف السفلي (تشبع بيعي)" + zt, alert.freq_once_per_bar_close)
+    if extHigh
+        alert("ZScore | دخول منطقة التطرف العلوي (تشبع شرائي)" + zt, alert.freq_once_per_bar_close)
+    if crossUp0
+        alert("ZScore | عبور Z فوق الصفر (المتوسط)" + zt, alert.freq_once_per_bar_close)
+    if crossDn0
+        alert("ZScore | عبور Z تحت الصفر (المتوسط)" + zt, alert.freq_once_per_bar_close)
+    if evTP1
+        alert("ZScore | تحقق الهدف 1 " + syminfo.ticker, alert.freq_once_per_bar_close)
+    if evTP2
+        alert("ZScore | تحقق الهدف 2 " + syminfo.ticker, alert.freq_once_per_bar_close)
+    if evTP3
+        alert("ZScore | تحقق الهدف 3 " + syminfo.ticker, alert.freq_once_per_bar_close)
+    if evSL
+        alert((evBE ? "ZScore | خروج عند نقطة الدخول بعد الهدف 1 " : "ZScore | ضرب وقف الخسارة ") + syminfo.ticker, alert.freq_once_per_bar_close)
+
+alertcondition(buySig, "ZScore: شراء", "إشارة شراء مؤكدة (ارتداد أو مع الترند)")
+alertcondition(sellSig, "ZScore: بيع", "إشارة بيع مؤكدة (ارتداد أو مع الترند)")
+alertcondition(extLow, "ZScore: تطرف سفلي", "دخول Z-Score منطقة التطرف السفلي")
+alertcondition(extHigh, "ZScore: تطرف علوي", "دخول Z-Score منطقة التطرف العلوي")
+alertcondition(crossUp0, "ZScore: عبور الصفر للأعلى", "عبور Z-Score فوق الصفر")
+alertcondition(crossDn0, "ZScore: عبور الصفر للأسفل", "عبور Z-Score تحت الصفر")
+alertcondition(evTP1, "ZScore: الهدف 1", "تحقق الهدف الأول")
+alertcondition(evTP2, "ZScore: الهدف 2", "تحقق الهدف الثاني")
+alertcondition(evTP3, "ZScore: الهدف 3", "تحقق الهدف الثالث")
+alertcondition(evSL, "ZScore: وقف الخسارة", "ضرب وقف الخسارة")
