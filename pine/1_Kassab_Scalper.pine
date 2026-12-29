@@ -1,0 +1,340 @@
+//@version=6
+// Kassab Scalper | كساب للمضاربة السريعة
+// مضاربة لحظية: صفقات قصيرة على فريم 1 إلى 15 دقيقة
+// الإشارات عند إغلاق الشمعة فقط، ولا يستخدم بيانات فريم آخر، فلا إعادة رسم
+indicator("Kassab Scalper | كساب للمضاربة السريعة", shorttitle = "Kassab Scalper", overlay = true, max_labels_count = 500, max_lines_count = 100, max_bars_back = 1000)
+
+gS = "الإشارات"
+sigMode = input.string("قوي", "درجة الصرامة", options = ["متوازن", "قوي", "قوي جداً"], tooltip = "نسبة التأكيدات المطلوبة: متوازن 50%، قوي 65%، قوي جداً 80%", group = gS)
+allowBuy = input.bool(true, "إشارات الشراء", group = gS)
+allowSell = input.bool(true, "إشارات البيع", group = gS)
+usePull = input.bool(true, "ارتداد مع الاتجاه", group = gS)
+useSwp = input.bool(true, "سحب السيولة (كسر كاذب)", group = gS)
+maxHold = input.int(30, "أقصى مدة للصفقة (شموع)", minval = 3, group = gS)
+gM = "إدارة الصفقة"
+maxTrades = input.int(4, "أقصى عدد صفقات في اليوم", minval = 1, group = gM)
+maxLoss = input.int(2, "إيقاف الإشارات بعد عدد خسائر في اليوم", minval = 1, group = gM)
+cutBars = input.int(6, "منع الدخول في آخر كم شمعة من الجلسة", minval = 1, group = gM)
+costPct = input.float(0.10, "تكلفة الصفقة ذهاباً وإياباً %", minval = 0.0, step = 0.01, tooltip = "عمولة + ضريبة + فرق سعر. تُخصم من الإحصائيات. عدّلها حسب وسيطك", group = gM)
+minMove = input.float(3.0, "أقل نسبة بين الهدف 2 والتكلفة", minval = 0.0, step = 0.5, tooltip = "تُلغى الإشارة إذا كان الهدف 2 أصغر من هذا المضاعف من التكلفة", group = gM)
+gV = "العرض"
+showLv = input.bool(true, "إظهار المستويات", group = gV)
+showTr = input.bool(true, "إظهار خطوط الصفقة النشطة", group = gV)
+showPanel = input.bool(true, "إظهار اللوحة", group = gV)
+panelPosIn = input.string("أعلى اليمين", "مكان اللوحة", options = ["أعلى اليمين", "أعلى اليسار", "أسفل اليمين", "أسفل اليسار"], group = gV)
+useAlerts = input.bool(true, "تفعيل التنبيهات", group = gV)
+
+cNavy = #12305c
+cGray = #7b8594
+cRed = #d50000
+cBuy = #00897b
+f_pt(bool c) =>
+    c ? 1 : 0
+f_px(float p) =>
+    na(p) ? "—" : str.tostring(p, format.mintick)
+
+// ================= بيانات اليوم والأمس =================
+bool okTF = timeframe.isintraday
+bool newDay = timeframe.change("1D")
+var int dayN = 0
+var int dayBars = 0
+var int prevBars = na
+var float dH = na
+var float dL = na
+var float pdH = na
+var float pdL = na
+var float pdC = na
+var float dEma = na
+var float sumPV = 0.0
+var float sumV = 0.0
+var float sumP2 = 0.0
+var float cumD = 0.0
+var array<float> rngs = array.new<float>()
+var array<int> lens = array.new<int>()
+var array<float> vpP = array.new<float>()
+var array<float> vpV = array.new<float>()
+var float poc = na
+var float vah = na
+var float val = na
+if newDay
+    // اليوم الأول ناقص غالباً، فلا يُحسب
+    if dayN >= 1
+        pdH := dH
+        pdL := dL
+        pdC := close[1]
+        dEma := na(dEma) ? pdC : dEma + (pdC - dEma) * 2.0 / 11.0
+        array.push(rngs, dH - dL)
+        if array.size(rngs) > 10
+            array.shift(rngs)
+        array.push(lens, dayBars)
+        if array.size(lens) > 3
+            array.shift(lens)
+        prevBars := array.max(lens)
+        // ملف حجم الأمس: أعلى سعر تداولاً ومنطقة القيمة 70%
+        int nb = 30
+        float stp = (dH - dL) / nb
+        if stp > 0 and array.size(vpP) > 0
+            array<float> bins = array.new<float>(nb, 0.0)
+            for i = 0 to array.size(vpP) - 1
+                int ix = math.max(0, math.min(nb - 1, int((array.get(vpP, i) - dL) / stp)))
+                array.set(bins, ix, array.get(bins, ix) + array.get(vpV, i))
+            float tot = array.sum(bins)
+            int pk = array.indexof(bins, array.max(bins))
+            int lo = pk
+            int hi = pk
+            float acc = array.get(bins, pk)
+            while acc < 0.7 * tot and (lo > 0 or hi < nb - 1)
+                float up = hi < nb - 1 ? array.get(bins, hi + 1) : -1.0
+                float dn = lo > 0 ? array.get(bins, lo - 1) : -1.0
+                if up >= dn
+                    hi += 1
+                    acc += up
+                else
+                    lo -= 1
+                    acc += dn
+            poc := dL + (pk + 0.5) * stp
+            vah := dL + (hi + 1) * stp
+            val := dL + lo * stp
+    dayN += 1
+    dayBars := 0
+    dH := high
+    dL := low
+    sumPV := 0.0
+    sumV := 0.0
+    sumP2 := 0.0
+    cumD := 0.0
+    array.clear(vpP)
+    array.clear(vpV)
+dayBars += 1
+dH := na(dH) ? high : math.max(dH, high)
+dL := na(dL) ? low : math.min(dL, low)
+float adr = array.size(rngs) > 0 ? array.avg(rngs) : na
+
+// متوسط السعر المرجح بالحجم، وبوزن متساوٍ إن لم يتوفر الحجم
+float w = nz(volume) > 0 ? volume : 1.0
+sumPV += hlc3 * w
+sumV += w
+sumP2 += hlc3 * hlc3 * w
+float vwap = sumPV / sumV
+float vDev = math.sqrt(math.max(0.0, sumP2 / sumV - vwap * vwap))
+array.push(vpP, hlc3)
+array.push(vpV, w)
+
+// تدفق الأوامر التقريبي: موضع الإغلاق داخل الشمعة مضروباً في الحجم
+float rng = high - low
+float delta = rng > 0 ? w * (2.0 * close - high - low) / rng : 0.0
+cumD += delta
+
+float atrV = ta.atr(14)
+float ema9 = ta.ema(close, 9)
+float ema21 = ta.ema(close, 21)
+float rsiV = ta.rsi(close, 14)
+[diP, diM, adxV] = ta.dmi(14, 14)
+float volAvg = ta.sma(volume, 20)
+bool hasVol = nz(volAvg) > 0
+float body = rng > 0 ? math.abs(close - open) / rng : 0.0
+float needPct = sigMode == "متوازن" ? 50.0 : sigMode == "قوي" ? 65.0 : 80.0
+
+// ================= الخليط: متوسط مرجح + سحب سيولة + ملف حجم + تدفق أوامر + زخم =================
+float d3 = math.sum(delta, 3)
+int trD = na(dEma) ? 0 : close > dEma and close > pdC ? 1 : close < dEma and close < pdC ? -1 : 0
+float lo4 = ta.lowest(low, 4)
+float hi4 = ta.highest(high, 4)
+float swL = ta.lowest(low, 20)[1]
+float swH = ta.highest(high, 20)[1]
+float rLo = ta.lowest(rsiV, 5)
+float rHi = ta.highest(rsiV, 5)
+bool vUp = dayBars > 6 and vwap > vwap[5]
+bool vDn = dayBars > 6 and vwap < vwap[5]
+
+// أ) ارتداد إلى المتوسط المرجح أو متوسط 21 مع الاتجاه
+bool bPull = usePull and vUp and ema9 > ema21 and close > vwap and close > ema9 and lo4 <= math.max(vwap, ema21) + 0.15 * atrV and close > high[1] and close < vwap + 2.0 * vDev
+bool sPull = usePull and vDn and ema9 < ema21 and close < vwap and close < ema9 and hi4 >= math.min(vwap, ema21) - 0.15 * atrV and close < low[1] and close > vwap - 2.0 * vDev
+// ب) سحب سيولة: كسر كاذب لقاع/قمة ثم إغلاق عائد
+f_swpL(float lv) =>
+    not na(lv) and low < lv and close > lv
+f_swpH(float lv) =>
+    not na(lv) and high > lv and close < lv
+bool bSwp = useSwp and (f_swpL(swL) or f_swpL(pdL) or f_swpL(val)) and close > open and close > (high + low) / 2.0 and close < vwap and vwap - close >= 0.5 * atrV
+bool sSwp = useSwp and (f_swpH(swH) or f_swpH(pdH) or f_swpH(vah)) and close < open and close < (high + low) / 2.0 and close > vwap and close - vwap >= 0.5 * atrV
+bool bGo = bPull or bSwp
+bool sGo = sPull or sSwp
+string bName = bSwp ? "سحب سيولة" : "ارتداد مع الاتجاه"
+string sName = sSwp ? "سحب سيولة" : "ارتداد مع الاتجاه"
+int av = 4 + (hasVol ? 2 : 0)
+int vPt = f_pt(hasVol and volume >= 1.2 * volAvg)
+int bPts = f_pt(trD > 0) + f_pt(body >= 0.5) + f_pt(bSwp ? rsiV > rsiV[1] and rLo <= 35 : rsiV > 50 and rsiV < 70) + f_pt(bSwp ? not (diM > diP and adxV > 30) : diP > diM and adxV > 18) + vPt + f_pt(hasVol and d3 > 0)
+int sPts = f_pt(trD < 0) + f_pt(body >= 0.5) + f_pt(sSwp ? rsiV < rsiV[1] and rHi >= 65 : rsiV < 50 and rsiV > 30) + f_pt(sSwp ? not (diP > diM and adxV > 30) : diM > diP and adxV > 18) + vPt + f_pt(hasVol and d3 < 0)
+float bPct = 100.0 * bPts / av
+float sPct = 100.0 * sPts / av
+float bRisk = math.max(0.8 * atrV, math.min(2.0 * atrV, close - lo4 + 0.25 * atrV))
+float sRisk = math.max(0.8 * atrV, math.min(2.0 * atrV, hi4 - close + 0.25 * atrV))
+
+// ================= إدارة الصفقة: ثلث عند كل هدف، والوقف إلى الدخول بعد الهدف 1 =================
+var int tDir = 0
+var float tE = na
+var float tS = na
+var float tK = na
+var float t1 = na
+var float t2 = na
+var float t3 = na
+var bool h1 = false
+var bool h2 = false
+var float tR = 0.0
+var int tBar = 0
+var string tName = ""
+var int dTr = 0
+var int dLs = 0
+var array<int> cnt = array.new<int>(4, 0)
+var array<float> net = array.new<float>(2, 0.0)
+bool ev1 = false
+bool ev2 = false
+bool ev3 = false
+bool evS = false
+bool evT = false
+bool done = false
+f_left() =>
+    h2 ? 1.0 / 3.0 : h1 ? 2.0 / 3.0 : 1.0
+float left = f_left()
+if newDay
+    // صفقة بقيت مفتوحة بعد جلسة أقصر من المعتاد: تُغلق حسابياً على آخر سعر للأمس
+    if tDir != 0
+        tR += left * (close[1] - tE) * tDir / tK
+        done := true
+        evT := true
+bool lastBar = not na(prevBars) and dayBars >= prevBars
+if barstate.isconfirmed and tDir != 0 and not done and bar_index > tBar
+    if tDir > 0 ? low <= tS : high >= tS
+        float px = tDir > 0 ? math.min(open, tS) : math.max(open, tS)
+        tR += left * (px - tE) * tDir / tK
+        done := true
+        evS := true
+    else
+        if not h1 and (tDir > 0 ? high >= t1 : low <= t1)
+            h1 := true
+            ev1 := true
+            tR += math.abs(t1 - tE) / tK / 3.0
+            tS := tE
+        if not h2 and (tDir > 0 ? high >= t2 : low <= t2)
+            h2 := true
+            ev2 := true
+            tR += math.abs(t2 - tE) / tK / 3.0
+        if tDir > 0 ? high >= t3 : low <= t3
+            ev3 := true
+            done := true
+            tR += math.abs(t3 - tE) / tK / 3.0
+        else if lastBar or bar_index - tBar >= maxHold
+            tR += (h2 ? 1.0 / 3.0 : h1 ? 2.0 / 3.0 : 1.0) * (close - tE) * tDir / tK
+            done := true
+            evT := true
+if done
+    float nr = tR - tE * costPct / 100.0 / tK
+    int side = tDir > 0 ? 0 : 1
+    int slot = side * 2 + (nr > 0 ? 0 : 1)
+    array.set(cnt, slot, array.get(cnt, slot) + 1)
+    array.set(net, side, array.get(net, side) + nr)
+    if nr <= 0
+        dLs += 1
+    tDir := 0
+if newDay
+    dTr := 0
+    dLs := 0
+
+bool canTrade = okTF and barstate.isconfirmed and tDir == 0 and not done and dTr < maxTrades and dLs < maxLoss and dayN >= 2 and (na(prevBars) or dayBars <= prevBars - cutBars)
+f_worth(float risk) =>
+    risk > 0 and 1.5 * risk >= minMove * close * costPct / 100.0
+bool buySig = canTrade and allowBuy and bGo and bPct >= needPct and f_worth(bRisk)
+bool sellSig = canTrade and allowSell and sGo and sPct >= needPct and f_worth(sRisk) and not buySig
+var float tPct = na
+if buySig or sellSig
+    tDir := buySig ? 1 : -1
+    tE := close
+    tK := buySig ? bRisk : sRisk
+    tS := tE - tDir * tK
+    t1 := tE + tDir * 1.0 * tK
+    t2 := tE + tDir * 1.5 * tK
+    t3 := tE + tDir * 2.5 * tK
+    h1 := false
+    h2 := false
+    tR := 0.0
+    tBar := bar_index
+    dTr += 1
+    tName := buySig ? bName : sName
+    tPct := buySig ? bPct : sPct
+    string tx = (buySig ? "شراء ▲ " : "بيع ▼ ") + str.tostring(tPct, "0") + "%\n" + tName
+    label.new(bar_index, buySig ? low : high, tx, style = buySig ? label.style_label_up : label.style_label_down, color = buySig ? cBuy : cRed, textcolor = color.white, size = size.small)
+
+// ================= الرسم =================
+plot(okTF ? vwap : na, "VWAP", color = newDay ? na : #1e63c4, linewidth = 2)
+plot(okTF ? vwap + 2.0 * vDev : na, "نطاق علوي", color = newDay ? na : color.new(#1e63c4, 60))
+plot(okTF ? vwap - 2.0 * vDev : na, "نطاق سفلي", color = newDay ? na : color.new(#1e63c4, 60))
+plot(ema21, "متوسط 21", color = color.new(cGray, 30))
+plot(showLv and okTF ? pdH : na, "قمة الأمس", color = newDay ? na : cNavy, style = plot.style_linebr)
+plot(showLv and okTF ? pdL : na, "قاع الأمس", color = newDay ? na : cNavy, style = plot.style_linebr)
+plot(showLv and okTF ? vah : na, "أعلى منطقة القيمة", color = newDay ? na : cGray, style = plot.style_linebr)
+plot(showLv and okTF ? val : na, "أسفل منطقة القيمة", color = newDay ? na : cGray, style = plot.style_linebr)
+plot(showLv and okTF ? poc : na, "أعلى سعر تداولاً أمس", color = newDay ? na : color.orange, style = plot.style_linebr)
+
+var array<line> tl = array.new<line>()
+if barstate.islast
+    if array.size(tl) > 0
+        for i = 0 to array.size(tl) - 1
+            line.delete(array.get(tl, i))
+        array.clear(tl)
+    if showTr and tDir != 0
+        int xa = math.max(tBar, bar_index - 900)
+        array.push(tl, line.new(xa, tE, bar_index + 5, tE, color = cGray, width = 2))
+        array.push(tl, line.new(xa, tS, bar_index + 5, tS, color = cRed, width = 2))
+        array.push(tl, line.new(xa, t1, bar_index + 5, t1, color = cBuy, style = line.style_dashed))
+        array.push(tl, line.new(xa, t2, bar_index + 5, t2, color = cBuy, style = line.style_dashed))
+        array.push(tl, line.new(xa, t3, bar_index + 5, t3, color = cBuy, style = line.style_dashed))
+
+// ================= اللوحة =================
+f_pos(string p) =>
+    p == "أعلى اليسار" ? position.top_left : p == "أسفل اليمين" ? position.bottom_right : p == "أسفل اليسار" ? position.bottom_left : position.top_right
+var table pnl = table.new(f_pos(panelPosIn), 2, 14, bgcolor = color.new(#1d2430, 5), frame_color = cNavy, frame_width = 2, border_color = #3a4352, border_width = 1)
+f_row(int r, string a, string b, color c) =>
+    table.cell(pnl, 0, r, a, text_color = #b8c0cc, text_size = size.small, text_halign = text.align_right)
+    table.cell(pnl, 1, r, b, text_color = c, text_size = size.small, text_halign = text.align_right)
+f_stat(int k) =>
+    int a = array.get(cnt, k * 2)
+    int b = array.get(cnt, k * 2 + 1)
+    a + b == 0 ? "—" : str.tostring(a) + " رابحة / " + str.tostring(b) + " خاسرة (" + str.tostring(100.0 * a / (a + b), "0") + "%) | " + str.tostring(array.get(net, k) / (a + b), "0.00") + "R"
+if showPanel and barstate.islast
+    string rec = tDir > 0 ? "شراء ▲" : tDir < 0 ? "بيع ▼" : "انتظار"
+    table.cell(pnl, 0, 0, "كساب السريع | " + syminfo.ticker + " | " + timeframe.period, text_color = color.white, text_size = size.small, bgcolor = cNavy)
+    table.merge_cells(pnl, 0, 0, 1, 0)
+    table.cell(pnl, 0, 1, "التوصية: " + rec, text_color = color.white, text_size = size.normal, bgcolor = tDir > 0 ? cBuy : tDir < 0 ? cRed : #4a5361)
+    table.merge_cells(pnl, 0, 1, 1, 1)
+    f_row(2, "سبب الإشارة", tDir != 0 ? tName + " " + str.tostring(tPct, "0") + "%" : "—", color.white)
+    f_row(3, "الدخول", tDir != 0 ? f_px(tE) : "—", color.white)
+    f_row(4, "الوقف", tDir != 0 ? f_px(tS) + (h1 ? " (عند الدخول)" : "") : "—", #ff6b6b)
+    f_row(5, "الأهداف", tDir != 0 ? f_px(t1) + (h1 ? " ✔" : "") + " / " + f_px(t2) + (h2 ? " ✔" : "") + " / " + f_px(t3) : "—", #7fd6c8)
+    f_row(6, "قوة الشراء / البيع الآن", str.tostring(bPct, "0") + "% / " + str.tostring(sPct, "0") + "%", color.white)
+    f_row(7, "السعر والمتوسط المرجح", close > vwap ? "فوقه" : "تحته", color.white)
+    f_row(8, "المتبقي من مدى اليوم", na(adr) ? "—" : str.tostring(math.max(0.0, 100.0 * (1.0 - (dH - dL) / adr)), "0") + "%", color.white)
+    f_row(9, "صفقات اليوم", str.tostring(dTr) + " من " + str.tostring(maxTrades) + (dLs >= maxLoss ? " | توقف: حد الخسائر" : ""), dLs >= maxLoss ? #ff6b6b : color.white)
+    f_row(10, "إحصائيات الشراء بعد التكلفة", f_stat(0), color.white)
+    f_row(11, "إحصائيات البيع بعد التكلفة", f_stat(1), color.white)
+    f_row(12, "الحجم", hasVol ? "متوفر" : "غير متوفر، والقوة تُحسب بدونه", hasVol ? color.white : #ff6b6b)
+    f_row(13, "الفريم", (okTF and timeframe.in_seconds() <= 900) ? "مناسب" : "استخدم 1 إلى 15 دقيقة", (okTF and timeframe.in_seconds() <= 900) ? #7fd6c8 : #ff6b6b)
+
+// ================= التنبيهات =================
+string al = "كساب السريع | " + syminfo.ticker + " " + timeframe.period + " | "
+if useAlerts
+    if buySig or sellSig
+        alert(al + (buySig ? "شراء ▲ " : "بيع ▼ ") + tName + " | القوة " + str.tostring(tPct, "0") + "% | الدخول " + f_px(tE) + " | الوقف " + f_px(tS) + " | الأهداف " + f_px(t1) + " / " + f_px(t2) + " / " + f_px(t3), alert.freq_once_per_bar_close)
+    if ev1 and not ev3
+        alert(al + "تحقق الهدف 1، انقل الوقف إلى سعر الدخول", alert.freq_once_per_bar_close)
+    if ev2 and not ev3
+        alert(al + "تحقق الهدف 2", alert.freq_once_per_bar_close)
+    if ev3
+        alert(al + "تحقق الهدف 3", alert.freq_once_per_bar_close)
+    if evS
+        alert(al + (h1 ? "خروج عند سعر الدخول بعد الهدف 1" : "ضرب وقف الخسارة"), alert.freq_once_per_bar_close)
+    if evT
+        alert(al + "خروج بانتهاء الوقت", alert.freq_once_per_bar_close)
+alertcondition(buySig, "شراء", "إشارة شراء")
+alertcondition(sellSig, "بيع", "إشارة بيع")
+alertcondition(evS, "وقف الخسارة", "خروج عند الوقف")
+alertcondition(evT, "خروج زمني", "خروج بانتهاء الوقت")
